@@ -1,0 +1,3 @@
+- insert:
+    - id: dsh-api-cost
+      name: '@local/dsh-api-cost'

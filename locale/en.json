@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "API cost and balance",
-    "description": "Shows DeepSeek API peak-hours status, account balance and today's token spend above the sidebar account, and each session's estimated spend in its hover card. Currency is USD or RUB with a browser-local exchange rate."
+    "description": "Shows DeepSeek API peak-hours status, account or API-key balance and today's token spend above the sidebar account, and each session's estimated spend in its hover card. Currency is USD, RUB or CNY with browser-local exchange rates."
   }
 }

@@ -219,6 +219,38 @@ function mergePrices(raw) {
   return prices
 }
 
+function balanceWallets(infos) {
+  const wallets = []
+  const bonus = []
+  if (!Array.isArray(infos)) {
+    return { wallets, bonus }
+  }
+  for (const info of infos) {
+    if (!isObject(info)) {
+      continue
+    }
+    const currency = info.currency === 'CNY' ? 'CNY' : info.currency === 'USD' ? 'USD' : null
+    if (!currency) {
+      continue
+    }
+    const total = Number(info.total_balance)
+    const granted = Number(info.granted_balance)
+    const topped = Number(info.topped_up_balance)
+    const main = Number.isFinite(topped)
+      ? topped
+      : Number.isFinite(total)
+        ? total - (Number.isFinite(granted) ? granted : 0)
+        : 0
+    if (main !== 0) {
+      wallets.push({ currency, balance: String(main) })
+    }
+    if (Number.isFinite(granted) && granted !== 0) {
+      bonus.push({ currency, balance: String(granted) })
+    }
+  }
+  return { wallets, bonus }
+}
+
 export async function apply(ctx, config = {}) {
   const prices = mergePrices(config && config.prices)
   const definition = {
@@ -341,6 +373,73 @@ export async function apply(ctx, config = {}) {
     }
   })
 
+  async function readBalance(request) {
+    const url = new URL(request.url ?? '/', 'http://dsh.invalid')
+    const auth = ctx.get('deepseekAuth')
+    const account = ctx.get('deepseekAccount')
+    const provider = ctx.get('agentDefaultModel')?.currentSelection?.().provider
+    const kind = auth && typeof auth.routeKind === 'function' ? auth.routeKind(provider) : undefined
+    const order = kind === 'account' ? ['account', 'api-key'] : ['api-key', 'account']
+    const failed = () => json({ ok: false, error: 'balance unavailable' }, 502)
+    for (const source of order) {
+      if (source === 'account') {
+        if (!account || typeof account.getBalance !== 'function') {
+          continue
+        }
+        try {
+          const result = await account.getBalance({
+            version: url.searchParams.get('version') || '0.0.0',
+            locale: url.searchParams.get('locale') || 'en',
+            timezoneOffsetSeconds: Number(url.searchParams.get('tz')) || 0,
+          })
+          if (result === null) {
+            continue
+          }
+          if (result && result.status === 'ready') {
+            return json({
+              ok: true,
+              source: 'account',
+              wallets: Array.isArray(result.value) ? result.value : [],
+              bonus: Array.isArray(result.bonusWallets) ? result.bonusWallets : [],
+            })
+          }
+          return failed()
+        } catch {
+          return failed()
+        }
+      }
+      if (!auth || typeof auth.authorize !== 'function') {
+        continue
+      }
+      try {
+        const authorization = await auth.authorize({
+          consumer: 'dsh-api-cost',
+          accepts: ['api-key'],
+          billing: 'api-key',
+          destination: { path: '/user/balance' },
+        }, AbortSignal.timeout(20000))
+        if (!authorization) {
+          continue
+        }
+        const response = await fetch(authorization.endpoint, {
+          method: 'GET',
+          headers: { ...authorization.headers, accept: 'application/json' },
+          redirect: 'error',
+          signal: AbortSignal.timeout(20000),
+        })
+        if (!response.ok) {
+          return failed()
+        }
+        const data = await response.json()
+        const balances = balanceWallets(data && data.balance_infos)
+        return json({ ok: true, source: 'api-key', wallets: balances.wallets, bonus: balances.bonus })
+      } catch {
+        return failed()
+      }
+    }
+    return failed()
+  }
+
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-api-cost/today',
@@ -358,6 +457,18 @@ export async function apply(ctx, config = {}) {
         totalUsd += value
       }
       return json({ ok: true, ready, day, totalUsd })
+    },
+  }))
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: '/dsh-api-cost/balance',
+    auth: 'required',
+    resource(request) {
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return json({ ok: false, error: 'method not allowed' }, 405)
+      }
+      return readBalance(request)
     },
   }))
 

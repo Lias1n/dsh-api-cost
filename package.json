@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-api-cost",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "DeepSeek API balance, peak hours and session spend in the DSH sidebar",

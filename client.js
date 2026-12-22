@@ -21,7 +21,9 @@ window.__ModuleLoader__.load({
         currency: 'Currency',
         usd: 'Dollars',
         rub: 'Rubles',
+        cny: 'Yuan',
         rate: 'Rate, ₽ per $1',
+        cnyRate: 'Rate, ¥ per $1',
         rateInvalid: 'Enter a positive rate',
         peakHint: 'Peak: weekdays 04:00–07:00 and 09:00–13:00 MSK. Off-peak is half price.',
         balanceFailed: 'Balance unavailable',
@@ -37,7 +39,9 @@ window.__ModuleLoader__.load({
         currency: 'Валюта',
         usd: 'Доллары',
         rub: 'Рубли',
+        cny: 'Юани',
         rate: 'Курс, ₽ за $1',
+        cnyRate: 'Курс, ¥ за $1',
         rateInvalid: 'Введите положительный курс',
         peakHint: 'Пик: будни 04:00–07:00 и 09:00–13:00 МСК. Вне пика цена вдвое ниже.',
         balanceFailed: 'Баланс недоступен',
@@ -53,7 +57,9 @@ window.__ModuleLoader__.load({
         currency: 'Currency',
         usd: 'Dollars',
         rub: 'Rubles',
+        cny: 'Yuan',
         rate: 'Rate, ₽ per $1',
+        cnyRate: 'Rate, ¥ per $1',
         rateInvalid: 'Enter a positive rate',
         peakHint: 'Peak: weekdays 04:00–07:00 and 09:00–13:00 MSK. Off-peak is half price.',
         balanceFailed: 'Balance unavailable',
@@ -91,14 +97,19 @@ window.__ModuleLoader__.load({
     function readPrefs() {
       try {
         const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null')
-        if (raw && (raw.currency === 'USD' || raw.currency === 'RUB')) {
+        if (raw && (raw.currency === 'USD' || raw.currency === 'RUB' || raw.currency === 'CNY')) {
           const rate = Number(raw.rate)
-          return { currency: raw.currency, rate: Number.isFinite(rate) && rate > 0 ? rate : 100 }
+          const cnyRate = Number(raw.cnyRate)
+          return {
+            currency: raw.currency,
+            rate: Number.isFinite(rate) && rate > 0 ? rate : 100,
+            cnyRate: Number.isFinite(cnyRate) && cnyRate > 0 ? cnyRate : 7.2,
+          }
         }
       } catch {
         // localStorage may be unavailable.
       }
-      return { currency: 'USD', rate: 100 }
+      return { currency: 'USD', rate: 100, cnyRate: 7.2 }
     }
 
     let prefs = readPrefs()
@@ -166,30 +177,25 @@ window.__ModuleLoader__.load({
       if (currentPrefs.currency === 'RUB') {
         return '₽' + amountText(usd * currentPrefs.rate)
       }
+      if (currentPrefs.currency === 'CNY') {
+        return '¥' + amountText(usd * currentPrefs.cnyRate)
+      }
       return '$' + amountText(usd)
     }
 
     function walletText(wallets, currentPrefs) {
-      const totals = new Map()
+      let totalUsd = 0
+      let found = false
       for (const wallet of wallets || []) {
         const currency = wallet && wallet.currency === 'CNY' ? 'CNY' : 'USD'
         const value = Number(wallet && wallet.balance)
-        if (Number.isFinite(value)) {
-          totals.set(currency, (totals.get(currency) || 0) + value)
-        }
-      }
-      const parts = []
-      for (const [currency, value] of totals) {
-        if (value === 0) {
+        if (!Number.isFinite(value) || value === 0) {
           continue
         }
-        if (currency === 'USD') {
-          parts.push(money(value, currentPrefs))
-        } else {
-          parts.push('¥' + amountText(value))
-        }
+        found = true
+        totalUsd += currency === 'CNY' ? value / currentPrefs.cnyRate : value
       }
-      return parts.join(' + ')
+      return found ? money(totalUsd, currentPrefs) : ''
     }
 
     function sessionProjection(state, sessionId) {
@@ -254,6 +260,7 @@ window.__ModuleLoader__.load({
           const [balanceFailed, setBalanceFailed] = useState(false)
           const [open, setOpen] = useState(false)
           const [rateText, setRateText] = useState(String(prefs.rate))
+          const [cnyRateText, setCnyRateText] = useState(String(prefs.cnyRate))
 
           const sessions = useSessions((state) => state)
           const day = dateKey(now)
@@ -292,15 +299,25 @@ window.__ModuleLoader__.load({
             let alive = true
             const load = async () => {
               try {
-                const result = await ctx.remote.account.getBalance(clientMeta(ctx))
+                const meta = clientMeta(ctx)
+                const query = new URLSearchParams({
+                  version: meta.version,
+                  locale: meta.locale,
+                  tz: String(meta.timezoneOffsetSeconds),
+                })
+                const response = await fetch('/dsh-api-cost/balance?' + query.toString(), {
+                  credentials: 'same-origin',
+                  headers: { accept: 'application/json' },
+                })
+                const data = await response.json().catch(() => null)
                 if (!alive) {
                   return
                 }
-                if (result && result.ok && result.value && result.value.status === 'ready') {
-                  setBalance({ wallets: result.value.value || [], bonus: result.value.bonusWallets || [] })
-                  setBalanceFailed(false)
-                } else if (result && result.ok && result.value === null) {
-                  setBalance(null)
+                if (response.ok && data && data.ok) {
+                  setBalance({
+                    wallets: Array.isArray(data.wallets) ? data.wallets : [],
+                    bonus: Array.isArray(data.bonus) ? data.bonus : [],
+                  })
                   setBalanceFailed(false)
                 } else {
                   setBalanceFailed(true)
@@ -359,10 +376,30 @@ window.__ModuleLoader__.load({
             }
           }
 
+          const saveCnyRate = (text) => {
+            setCnyRateText(text)
+            const normalized = text.replace(',', '.')
+            const rate = Number(normalized)
+            if (Number.isFinite(rate) && rate > 0) {
+              savePrefs({ ...prefs, currency: 'CNY', cnyRate: rate })
+            }
+          }
+
           const rateInvalid = (() => {
             const rate = Number(rateText.replace(',', '.'))
             return !(Number.isFinite(rate) && rate > 0)
           })()
+
+          const cnyRateInvalid = (() => {
+            const rate = Number(cnyRateText.replace(',', '.'))
+            return !(Number.isFinite(rate) && rate > 0)
+          })()
+
+          const activeRate = currentPrefs.currency === 'RUB'
+            ? { label: t('rate'), value: rateText, invalid: rateInvalid, change: saveRate }
+            : currentPrefs.currency === 'CNY'
+              ? { label: t('cnyRate'), value: cnyRateText, invalid: cnyRateInvalid, change: saveCnyRate }
+              : null
 
           return h('div', { className: 'dcost-card' },
             h('div', { className: 'dcost-row' },
@@ -396,19 +433,24 @@ window.__ModuleLoader__.load({
                       type: 'button',
                       'aria-pressed': String(currentPrefs.currency === 'RUB'),
                       onClick: () => savePrefs({ ...prefs, currency: 'RUB' }),
-                    }, t('rub'))),
-                  currentPrefs.currency === 'RUB'
+                    }, t('rub')),
+                    h('button', {
+                      type: 'button',
+                      'aria-pressed': String(currentPrefs.currency === 'CNY'),
+                      onClick: () => savePrefs({ ...prefs, currency: 'CNY' }),
+                    }, t('cny'))),
+                  activeRate
                     ? h('div', { className: 'dcost-rate' },
-                        h('span', null, t('rate')),
+                        h('span', null, activeRate.label),
                         h('input', {
                           type: 'text',
                           inputMode: 'decimal',
-                          value: rateText,
-                          'aria-label': t('rate'),
-                          onChange: (event) => saveRate(event.target.value),
+                          value: activeRate.value,
+                          'aria-label': activeRate.label,
+                          onChange: (event) => activeRate.change(event.target.value),
                         }))
                     : null,
-                  currentPrefs.currency === 'RUB' && rateInvalid
+                  activeRate && activeRate.invalid
                     ? h('div', { className: 'dcost-rateerr' }, t('rateInvalid'))
                     : null)
               : null,

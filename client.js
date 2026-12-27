@@ -225,7 +225,7 @@ window.__ModuleLoader__.load({
         // Fall through to the local metadata.
       }
       return {
-        version: '0.3.0-rc.2',
+        version: '0.4.0-rc.1',
         locale: ctx.locale.getSnapshot().active,
         timezoneOffsetSeconds: -new Date().getTimezoneOffset() * 60,
       }
@@ -238,7 +238,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'remote', 'remote.account'],
+      inject: ['slots', 'locale'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(LOCALE_NS, 'en', TEXT.en), 'api-cost locale en')
         ctx.effect(() => ctx.locale.register(LOCALE_NS, 'ru', TEXT.ru), 'api-cost locale ru')
